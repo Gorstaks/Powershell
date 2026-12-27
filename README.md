@@ -1,6 +1,8 @@
-# Powershell
+# Windows PowerShell scripts
 
-A collection of standalone PowerShell scripts for Windows 10/11, mostly security hardening, detection and system cleanup. Run them from an elevated PowerShell unless a script says otherwise.
+This collection includes monitoring, maintenance and account-management scripts for Windows 10 and 11. Each script has its own purpose and privileges. Read the one you need before deciding whether to run it.
+
+Some scripts can change passwords, stop programs or remove files. Run only on a machine you administer, keep backups and use administrator access only when the chosen task requires it. Do not execute the entire folder as a batch.
 
 ## Scripts
 
@@ -37,3 +39,9 @@ Many of these scripts change system settings, services, firewall rules or accoun
 ## Releases
 
 `Releases/0.0.1/Powershell-0.0.1.zip` contains all scripts.
+
+## Legal disclaimer
+
+Review each script and its permissions before use. Administrator scripts can remove files, disable services or change security policy. Use only on authorized systems with a recovery plan.
+
+This project is provided as is. To the extent permitted by law, the authors and contributors disclaim warranties and liability for harm arising from its use. This notice does not change any applicable license or limit rights that the law protects.
