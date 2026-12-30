@@ -846,6 +846,7 @@ function Start-VpnGateSmartClient {
     $rs.Open()
     $rs.SessionStateProxy.SetVariable('VG_LogFile',    (Join-Path $Script:EDRConfig.LogPath "edr_$(Get-Date -Format 'yyyyMMdd').log"))
     $rs.SessionStateProxy.SetVariable('VG_ConnName',   $Script:VpnGateConnName)
+    $rs.SessionStateProxy.SetVariable('VG_Helper', (Join-Path (Split-Path $Script:SelfPath) 'VpnGateDirectory.exe'))
     $rs.SessionStateProxy.SetVariable('VG_Api',        $Script:VpnGateApiUrl)
     $rs.SessionStateProxy.SetVariable('VG_CheckSec',   $Script:VpnGateCheckSeconds)
     $rs.SessionStateProxy.SetVariable('VG_RefreshMin', $Script:VpnGateRefreshMinutes)
@@ -865,7 +866,13 @@ function Start-VpnGateSmartClient {
     $ps.Runspace = $rs
     [void]$ps.AddScript({
         $ProgressPreference = 'SilentlyContinue'
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        # Preserve Windows TLS defaults. Legacy PowerShell hosts need TLS 1.2 explicitly.
+        if ([Net.ServicePointManager]::SecurityProtocol -ne 0) {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]3072
+            if ([Enum]::IsDefined([Net.SecurityProtocolType], 'Tls13')) {
+                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
+            }
+        }
 
         # -- Consecutive-failure tracking for auto-disable --
         $consecutiveFails = 0
@@ -912,6 +919,36 @@ function Start-VpnGateSmartClient {
                 OvpnB64 = $cells[14]
             }
         }
+        function Read-VgDirectory {
+            # Use only the fixed-endpoint downloader from the GVPN 0.0.7 release.
+            $expected = 'CEB04CAB35358A2F7B688E8EDA3712AE512EE168A7C12676CEA934BC3C6ABEB6'
+            $lock = [IO.File]::OpenRead($VG_Helper)
+            try {
+                if ((Get-FileHash -InputStream $lock -Algorithm SHA256).Hash -ne $expected) {
+                    throw 'VPN Gate downloader checksum mismatch'
+                }
+                $info = New-Object Diagnostics.ProcessStartInfo
+                $info.FileName = $VG_Helper
+                $info.UseShellExecute = $false
+                $info.CreateNoWindow = $true
+                $info.RedirectStandardOutput = $true
+                $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+                $proc = [Diagnostics.Process]::Start($info)
+                try {
+                    $read = $proc.StandardOutput.ReadToEndAsync()
+                    if (!$proc.WaitForExit(35000)) { $proc.Kill(); throw 'VPN Gate timeout' }
+                    if ($proc.ExitCode -ne 0) { throw 'VPN Gate TLS failure' }
+                    $parts = $read.Result -split '\r\n\r\n', 2
+                    if ($parts.Count -ne 2 -or $parts[0] -notmatch '^HTTP/1\.1 200 ' -or
+                        $parts[0] -notmatch '(?im)^Content-Length: *(\d+)\r?$' -or
+                        [Text.Encoding]::UTF8.GetByteCount($parts[1]) -ne [int]$Matches[1]) {
+                        throw 'Invalid VPN Gate response'
+                    }
+                    return $parts[1]
+                } finally { $proc.Dispose() }
+            } finally { $lock.Dispose() }
+        }
+
         function Get-VgServers {
             param([string]$MyCc)
             $raw = $null
@@ -920,6 +957,11 @@ function Start-VpnGateSmartClient {
                     $raw = (Invoke-WebRequest -Uri $VG_Api -UseBasicParsing -TimeoutSec 180).Content
                     break
                 } catch {
+                    if ($_.Exception.Status -eq [Net.WebExceptionStatus]::SecureChannelFailure -and
+                        [IO.File]::Exists($VG_Helper)) {
+                        try { $raw = Read-VgDirectory; break }
+                        catch { Write-VgLog $_.Exception.Message }
+                    }
                     Start-Sleep -Seconds (15 * $attempt)
                 }
             }
